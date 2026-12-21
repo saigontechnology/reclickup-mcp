@@ -90,7 +90,7 @@ def md_to_delta(text, skip_title=True):
         # instead of adding columns or dropping text.
         n0=len(rows[0])
         rows=[r if len(r)<=n0 else r[:n0-1]+[" | ".join(r[n0-1:])] for r in rows]
-        t[0]+=1; n=max(len(r) for r in rows); head=[restore(c) for c in rows[0]]; kv = head[0]=="User Story Name"
+        t[0]+=1; n=max(len(r) for r in rows); head=[restore(c) for c in rows[0]]; kv = re.sub(r"[*_`]", "", head[0]).strip()=="User Story Name"   # read-back markdown bolds it
         key=("User Story Name",) if kv else tuple(head)
         widths=PRESET_LOOKUP.get(preset_key(key)) or fallback(rows[0])
         if len(widths)!=n: widths=fallback(rows[0] + [""] * (n - len(rows[0])))

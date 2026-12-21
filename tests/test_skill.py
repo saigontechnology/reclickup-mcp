@@ -28,8 +28,9 @@ class SkillTests(unittest.TestCase):
 
     def test_skill_references_exist(self):
         text = open(os.path.join(SK, "SKILL.md"), encoding="utf-8").read()
-        for rel in ("scripts/md2delta.py", "scripts/check_delta.py", "scripts/fix_delta.py", "reference/doc-fallback.md"):
-            self.assertIn(rel, text + open(os.path.join(SK, "reference", "doc-fallback.md"), encoding="utf-8").read())
+        for rel in ("scripts/md2delta.py", "scripts/check_delta.py", "scripts/fix_delta.py", "reference/doc-fallback.md", "reference/official-route.md"):
+            refs = "".join(open(os.path.join(SK, "reference", f), encoding="utf-8").read() for f in ("doc-fallback.md", "official-route.md"))
+            self.assertIn(rel, text + refs)
             self.assertTrue(os.path.exists(os.path.join(SK, rel)), rel)
 
     def test_cli_pipeline(self):

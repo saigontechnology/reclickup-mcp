@@ -14,6 +14,8 @@ import websocket                      # websocket-client
 from md2delta import md_to_delta
 from delta2doc import convert
 import sources
+import webapi
+import webtools
 
 import browser
 CDP = browser.CDP     # private headless Edge (see browser.py), not the user's debug Edge
@@ -267,6 +269,141 @@ TOOL = {
 }
 
 
+# ---------------------------------------------------------------- clickup_web_*: no MCP daily limit
+# The official MCP counts every call against a daily limit (Free plan 100 / 24 h, then RATE_LIMIT_EXCEEDED). These
+# tools call ClickUp's own web-app API with the session in reclickup's headless Edge (webapi.py) instead.
+WEB_NOTE = webtools.NOTE
+OPEN_TOOL = (
+    {"name": "clickup_web_open", "description": "Open any ClickUp link (task, list, Doc page, view) in reclickup's own headless browser, which "
+     "is already signed in to ClickUp, and return the page title, its visible text and a screenshot. Use it when the user asks "
+     "to open / look at / check ClickUp in a browser, or to see how a ticket or Doc actually looks (tables, layout)." + WEB_NOTE,
+     "annotations": {"readOnlyHint": True},
+     "inputSchema": {"type": "object", "properties": {
+         "url": {"type": "string", "description": "https://app.clickup.com/... link"},
+         "screenshot": {"type": "boolean", "default": True, "description": "Return a PNG of the page (first screen)."},
+         "full_page": {"type": "boolean", "default": False, "description": "Screenshot the whole scrollable task/Doc body instead of the first screen."},
+         "max_chars": {"type": "integer", "default": 12000}}, "required": ["url"]}}
+)
+WEB_TOOLS = webtools.TOOLS + [OPEN_TOOL]
+WEB_NAMES = {t["name"] for t in WEB_TOOLS}
+
+
+OPEN_READ_JS = r"""(() => { const ed = [...document.querySelectorAll('.ql-editor')].sort((a, b) => b.innerText.length - a.innerText.length)[0];
+  const main = document.body;
+  return JSON.stringify({u: location.href, t: document.title, text: (main.innerText || '').replace(/\n{3,}/g, '\n\n'),
+    body: ed ? ed.innerText.length : 0}); })()"""
+
+
+def web_open(a, deadline):
+    """Open a ClickUp link in a new headless tab, return text (+ screenshot as an MCP image)."""
+    url = str(a.get("url") or "").strip()
+    if not re.match(r"^https://([a-z0-9-]+\.)*clickup\.com/", url):
+        raise webapi.WebError("url must be a https://app.clickup.com/... link.")
+    import base64
+    with browser.job(timeout=max(0.0, min(15.0, left(deadline) - 30))):
+        browser.ensure()
+        target = cdp_json("/json/new?" + urllib.parse.quote("about:blank", safe=""), method="PUT")
+        tab = Tab(target["webSocketDebuggerUrl"])
+        try:
+            tab.call("Page.enable"); tab.call("Runtime.enable")
+            tab.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+            try: tab.call("Page.navigate", {"url": url})
+            except RuntimeError as e:
+                if "PAGE_BUSY" not in str(e): raise
+            last, stable, st = None, 0, {}
+            end = min(deadline - 8, time.time() + 30)
+            while time.time() < end:                       # loaded = text stopped growing for ~2 s
+                time.sleep(1)
+                try: st = json.loads(tab.eval(OPEN_READ_JS) or "{}")
+                except RuntimeError: continue
+                if "/login" in st.get("u", ""):
+                    raise webapi.WebError("NOT_LOGGED_IN: the ClickUp session in reclickup's browser expired - run clickup_relogin.")
+                n = len(st.get("text", ""))
+                stable = stable + 1 if last is not None and n == last and n > 200 else 0
+                last = n
+                if stable >= 2: break
+            text = st.get("text", ""); mx = int(a.get("max_chars") or 12000)
+            out = [{"type": "text", "text": json.dumps({"url": st.get("u", url), "title": st.get("t"),
+                    "text": text[:mx] + ("\n…(truncated)" if len(text) > mx else "")}, ensure_ascii=False)}]
+            if a.get("screenshot", True):
+                params = {"format": "png"}
+                if a.get("full_page"):
+                    m = tab.call("Page.getLayoutMetrics"); h = (m.get("cssContentSize") or m.get("contentSize") or {}).get("height", 900)
+                    sh = json.loads(tab.eval("""(() => { const s = [...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 50
+                        && /(auto|scroll)/.test(getComputedStyle(e).overflowY)).sort((a, b) => b.scrollHeight - a.scrollHeight)[0];
+                        return JSON.stringify(s ? s.scrollHeight : 0); })()"""))
+                    tall = int(min(6000, max(900, h, (sh or 0) + 200)))
+                    tab.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": tall, "deviceScaleFactor": 1, "mobile": False})
+                    time.sleep(1.5)
+                png = tab.call("Page.captureScreenshot", params)["data"]
+                out.append({"type": "image", "data": png, "mimeType": "image/png"})
+            return {"content": out}
+        finally:
+            tab.close()
+            try: urllib.request.urlopen(CDP + "/json/close/" + target["id"], timeout=5).read()
+            except Exception: pass
+
+
+def web_call(name, a, deadline):
+    if name == "clickup_web_open": return web_open(a, deadline)
+    return webtools.dispatch(name, a, deadline)
+
+
+def web_result(name, a, deadline):
+    try:
+        out = web_call(name, a, deadline)
+        if name == "clickup_web_open": return out
+        return {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "structuredContent": out}
+    except browser.Busy as e:
+        return {"content": [{"type": "text", "text": str(e)}], "isError": True}
+    except Exception as e:
+        msg = str(e)
+        return {"content": [{"type": "text", "text": msg if msg.split(":")[0].isupper() else f"Error: {msg}"}], "isError": True}
+
+
+WEB_MAP = ("get_task -> clickup_web_get_task; filter_tasks (one list) -> clickup_web_list_tasks; create_task -> "
+           "clickup_web_create_task; update_task / move_task / add_tag_to_task / remove_tag_from_task -> clickup_web_update_task; "
+           "delete_task -> clickup_web_delete_task; get_task_comments / create_comment / update_comment / delete_comment -> "
+           "clickup_web_comment (+ clickup_web_get_task for the list); add/remove_task_dependency, add/remove_task_link -> "
+           "clickup_web_relation; create_space_tag -> clickup_web_tag; start/stop_time_tracking, add_time_entry, "
+           "get_current_time_entry -> clickup_web_time; get_workspace_hierarchy -> clickup_web_hierarchy; get_list -> "
+           "clickup_web_get_list; get_workspace_members / find_member_by_name / resolve_assignees -> clickup_web_members; "
+           "create_document / create_document_page / list_document_pages / get_document_pages / update_document_page -> "
+           "clickup_web_doc; search -> clickup_web_search; get_custom_fields + custom field values -> clickup_web_custom_field; "
+           "create_folder / create_list / create_list_in_folder / update_folder / update_list -> clickup_web_container; "
+           "attach_task_file -> clickup_web_attachment; create/search/update_reminder -> clickup_web_reminder; "
+           "get_time_entries -> clickup_web_time list; get_threaded_comments -> clickup_web_get_task (replies carry reply_to) + "
+           "clickup_web_comment reply; get_chat_channels / get_chat_channel_messages / send/update/delete_chat_message -> "
+           "clickup_web_chat.")
+INSTRUCTIONS = (
+    "reclickup-mcp gives you ClickUp in two ways. (1) The official ClickUp MCP tools (clickup_get_task, clickup_create_task, "
+    "...). They count against a daily call limit (Free plan 100 / 24 h) and then return RATE_LIMIT_EXCEEDED. "
+    "(2) The BROWSER ROUTE: reclickup's own headless Microsoft Edge, already signed in to ClickUp (no window, no Chrome "
+    "extension or Claude browser needed). Its tools are named clickup_web_* (plus clickup_web_open to open any ClickUp link "
+    "and get its text and a screenshot, and clickup_doc_write for formatted Doc pages). They are NOT counted against that "
+    "limit and answer in well under a second. PREFER the browser route whenever a clickup_web_* tool covers the job; use an "
+    "official tool only for what it does not cover (time in status, merge, AI skills, personal priorities, chat reactions, "
+    "downloading attachments, ...). Equivalents: " + WEB_MAP + " Never say you have no browser for ClickUp. If an official "
+    "tool returns RATE_LIMIT_EXCEEDED, redo the step with its clickup_web_* equivalent. If a browser tool says "
+    "NOT_LOGGED_IN, call clickup_relogin.")
+
+
+RATE_HINT = ("reclickup: the official ClickUp MCP hit its daily call limit; nothing was changed by this call. Redo it with the "
+             "browser route (not counted): " + WEB_MAP)
+
+
+def add_rate_hint(res):
+    try:
+        txt = json.dumps(res.get("content")).upper() if isinstance(res, dict) else ""
+        if res.get("isError") and ("RATE_LIMIT" in txt.replace(" ", "_") or "TOO MANY REQUESTS" in txt
+                                   or "DAILY MCP LIMIT" in txt or "LIMIT REACHED" in txt
+                                   or re.search(r"\b429\b", txt)):
+            res = dict(res); c = list(res["content"])
+            c.append({"type": "text", "text": RATE_HINT}); res["content"] = c
+    except Exception: pass
+    return res
+
+
 # ---------------------------------------------------------------- official ClickUp MCP passthrough
 # Every tool of the official server (mcp.clickup.com) is exposed unchanged by running it through
 # mcp-remote (OAuth handled there, token cached in ~/.mcp-auth). Our own tools are added on top.
@@ -277,6 +414,14 @@ import shutil
 NPX = os.environ.get("RECLICKUP_NPX") or shutil.which("npx.cmd" if sys.platform == "win32" else "npx") or "npx"
 UPSTREAM_URL = os.environ.get("RECLICKUP_UPSTREAM", "https://mcp.clickup.com/mcp")
 UPSTREAM_CMD = [NPX, "-y", "mcp-remote@0.15.1", UPSTREAM_URL]
+# Optional: a ClickUp personal API token (pk_...) instead of the browser OAuth. mcp.clickup.com accepts it as
+# "Authorization: Bearer pk_...". mcp-remote expands ${VAR} in --header itself, so the token stays out of the
+# process list.
+if os.environ.get("RECLICKUP_CLICKUP_TOKEN", "").strip():
+    _t = os.environ["RECLICKUP_CLICKUP_TOKEN"].strip()
+    if _t.lower().startswith("bearer "): _t = _t[7:].strip()
+    os.environ["RECLICKUP_CLICKUP_TOKEN"] = _t
+    UPSTREAM_CMD += ["--header", "Authorization:Bearer ${RECLICKUP_CLICKUP_TOKEN}"]
 OUT_LOCK = threading.Lock()
 
 
@@ -504,13 +649,13 @@ def call_upstream(p, deadline):
         if not ev.wait(max(1, deadline - time.time())):
             UP.pending.pop(i, None); UP.restart()
             return stale(f"ClickUp did not answer {p.get('name')} within {CALL_BUDGET} s.")
-    try: return UP.result(box)
+    try: return add_rate_hint(UP.result(box))
     except Exception as e:
         # A network blip ("fetch failed", reset, timeout) on a read-only tool is safe to try once more.
         if is_transient(e) and read_only(p.get("name")) and deadline - time.time() > 10 and not p.get("_retried"):
             time.sleep(1.5)
             return call_upstream(dict(p, _retried=True), deadline)
-        return {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
+        return add_rate_hint({"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True})
 
 
 TRANSIENT = ("fetch failed", "econnreset", "etimedout", "socket hang up", "network", "eai_again", "503", "502")
@@ -566,14 +711,15 @@ def handle(msg):
     if m == "initialize":
         return {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
                 "capabilities": {"tools": {"listChanged": True}, "resources": {"listChanged": True}, "prompts": {"listChanged": True}},
-                "serverInfo": {"name": "reclickup-mcp", "version": VERSION}}
+                "serverInfo": {"name": "reclickup-mcp", "version": VERSION},
+                "instructions": INSTRUCTIONS}
     if m == "tools/list":
         # Don't hold the client for long: on a first run the official server waits for OAuth in the
         # browser. Our tools are listed now; tools/list_changed follows once the official ones arrive.
         UP.ready.wait(15)
-        mine = {TOOL["name"], RELOGIN_TOOL["name"]}
+        mine = {TOOL["name"], RELOGIN_TOOL["name"]} | WEB_NAMES
         official = UP.tools or UP.known
-        return {"tools": [plain(t) for t in official if t.get("name") not in mine] + [TOOL, RELOGIN_TOOL]}
+        return {"tools": [plain(t) for t in official if t.get("name") not in mine] + [TOOL, RELOGIN_TOOL] + WEB_TOOLS}
     if m == "tools/call":
         p = msg["params"]; a = p.get("arguments") or {}
         if p.get("name") == RELOGIN_TOOL["name"]:
@@ -582,6 +728,8 @@ def handle(msg):
                 return {"content": [{"type": "text", "text": f"ClickUp session refreshed in reclickup's headless browser ({n} cookies)."}]}
             except Exception as e:
                 return {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
+        if p.get("name") in WEB_NAMES:
+            return web_result(p["name"], a, time.time() + CALL_BUDGET)
         if p.get("name") != TOOL["name"]:
             # Answer within CALL_BUDGET: the client drops a call after ~60 s and then cannot tell whether it ran.
             deadline = time.time() + CALL_BUDGET

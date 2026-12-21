@@ -52,6 +52,8 @@ no clipboard.
 | all `clickup_*` tools of the official server | Proxied unchanged from `https://mcp.clickup.com/mcp` through [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), so they stay current. |
 | `clickup_doc_write` | Writes into a Doc page (`page_url`). Content from files on your computer: `markdown_path` (.md), `delta_path` (Quill delta, or a JSON list of row objects → one table) and `files` (more .md/.json, appended in order), so the agent does not re-type a long draft; or inline `markdown` / `delta`. All parts go into ONE write. Cowork sandbox paths (`/sessions/<name>/mnt/<folder>/…`) are mapped to the real folder. `mode` is `replace` (default) or `append`. If the page is untitled, it is named after the first `# ` line. Reloads the page and returns the widths, green cells and alignment of every table. About 20 s; run writes one at a time. |
 | `clickup_relogin` | Refreshes the ClickUp session of reclickup's headless browser. |
+| `clickup_web_open` | Opens a ClickUp link in reclickup's headless browser and returns the page text and a screenshot. |
+| `clickup_web_*` (19 tools) | The browser route: tasks and subtasks (status, priority, due date, move, assignees, tags), comments and thread replies, dependencies/links, tags, time tracking, custom fields, attachments, search, hierarchy, folders/lists, members, Docs (search, read, create doc/page, write a page), reminders and Chat, through ClickUp's web app with the headless browser's session. Task tools read the description from files (`markdown_path` / `delta_path` / `files`), report every table read back (widths, green header), and `clickup_web_update_task(fix_tables=true)` repairs half-width tables in place. No API key and not counted against the official MCP's daily limit (Free plan 100 calls / 24 h); 0.1–0.7 s a call. Uses ClickUp's internal web API, which ClickUp may change. |
 
 ### Markdown it understands
 
@@ -77,6 +79,7 @@ Every call answers within ~50 s (Claude Desktop and Cowork give up on a call to 
 | `NOT_READY` | The official server is still connecting, or waits for the ClickUp sign-in in the browser. Nothing was sent. |
 | `STALE_CONNECTION` | The connection to ClickUp had stopped answering (network or VPN change); reclickup restarted it. |
 | `BUSY` | Another Doc write or sign-in is using reclickup's browser. |
+| `RATE_LIMIT_EXCEEDED` | The official ClickUp MCP's daily call limit is used up. Use the `clickup_web_*` tools until it resets. |
 | `NOT_LOGGED_IN` / `LOGIN_PENDING` | reclickup's browser needs a ClickUp session: call `clickup_relogin` (again). |
 | `TIMEOUT` | The Doc page did not load in time; nothing was pasted. |
 
@@ -304,6 +307,8 @@ The skill reads the workspace from the link, or asks which list or Doc to use.
 | `RECLICKUP_SAVE_WAIT` | `4` | Seconds `clickup_doc_write` lets ClickUp save before reloading to verify |
 | `RECLICKUP_NPX` | `npx` on `PATH` | `npx` to run `mcp-remote` |
 | `RECLICKUP_UPSTREAM` | `https://mcp.clickup.com/mcp` | Upstream MCP URL |
+| `RECLICKUP_CLICKUP_TOKEN` | none | A ClickUp personal API token (`pk_...`) to use for the official MCP instead of the browser OAuth sign-in. It still counts against the same daily MCP limit. |
+| `RECLICKUP_MCP_APPS` | none | `1` keeps the official tools' MCP Apps views (Claude Desktop hides tools that have one) |
 
 Upstream (`mcp-remote`) stderr is logged to `~/.reclickup/upstream.log` (rotated at 2 MB).
 

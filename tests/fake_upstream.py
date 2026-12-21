@@ -2,7 +2,8 @@
 
 FAKE_MODE   normal | hang (never answers) | exit (exits at once) | wedge (first process ignores tools/call and ping,
             later ones work) | slow (tools/call answers after FAKE_DELAY s) | flaky (the first tools/call of each tool fails
-            with "fetch failed", like a network blip)
+            with "fetch failed", like a network blip) | ratelimit (every tools/call returns RATE_LIMIT_EXCEEDED, as
+            ClickUp does once the daily MCP limit is used up)
 FAKE_STATE  file counting how many fake processes have started (to tell the first from a restarted one)
 """
 import json, os, sys, threading, time
@@ -50,6 +51,9 @@ for raw in sys.stdin.buffer:
         if mode == "flaky" and m["params"]["name"] not in failed_once:
             failed_once.add(m["params"]["name"])
             out({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "mcp-remote: fetch failed"}}); continue
+        if mode == "ratelimit":
+            out({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text",
+                 "text": '{"error":"Failed to update task: \u26a1 Daily MCP limit reached (100/100 calls used).\\nTry again in 23h 1m."}'}]}}); continue
         text = f"proc {n} | Bình luận: Thời gian chờ ở đây | got=" + json.dumps(m["params"].get("arguments", {}), ensure_ascii=False)
         reply = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}}
         if mode == "slow": threading.Timer(float(os.environ.get("FAKE_DELAY", "6")), out, args=(reply,)).start()
