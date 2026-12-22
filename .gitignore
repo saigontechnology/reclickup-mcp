@@ -3,3 +3,4 @@ __pycache__/
 upstream.log
 .DS_Store
 *.tgz
+dist/

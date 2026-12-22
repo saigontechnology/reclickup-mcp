@@ -1,0 +1,25 @@
+﻿CẬP NHẬT RECLICKUP CHO CLAUDE DESKTOP
+(reclickup-mcp + skill clickup-user-story)
+
+CÁCH DÙNG
+  1. Giải nén file zip (Windows: chuột phải > Extract All).
+  2. Bấm đúp:
+       Windows : Update-ReClickup-Windows.bat
+       Mac     : Update-ReClickup-Mac.command
+                 (lần đầu macOS chặn: chuột phải > Open > Open)
+  3. Đợi bảng "CẬP NHẬT THÀNH CÔNG" rồi đóng cửa sổ.
+     Mở một cuộc trò chuyện mới trong Claude Desktop là dùng được.
+
+LƯU Ý
+  - Nếu Claude Desktop đang mở, script sẽ hỏi trước khi đóng:
+      Y = đóng và cập nhật ngay (xong tự mở lại), N = để sau.
+    Nếu Claude đang trả lời / đang chạy tác vụ, script cảnh báo màu đỏ:
+    nên bấm N, đợi Claude chạy xong rồi bấm lại file này.
+  - Lần đầu cần mạng, mất khoảng 1-2 phút. Các lần sau vài giây.
+  - Chạy lại bao nhiêu lần cũng được.
+  - Kiểm tra version: trong Claude hỏi "reclickup version?".
+
+CÓ LỖI?
+  Chụp màn hình bảng kết quả, gửi kèm 2 file cho người hỗ trợ:
+    Windows : %LOCALAPPDATA%\reclickup\update.log  và  status.json
+    Mac     : ~/.reclickup/pkg/update.log  và  status.json

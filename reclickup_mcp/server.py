@@ -284,7 +284,14 @@ OPEN_TOOL = (
          "full_page": {"type": "boolean", "default": False, "description": "Screenshot the whole scrollable task/Doc body instead of the first screen."},
          "max_chars": {"type": "integer", "default": 12000}}, "required": ["url"]}}
 )
-WEB_TOOLS = webtools.TOOLS + [OPEN_TOOL]
+VERSION_TOOL = {
+    "name": "reclickup_version",
+    "description": "Report which reclickup-mcp version is running and which clickup-user-story skill version is installed on "
+    "this computer (local skill folders, and the last skill upload to the claude.ai account by the BA updater). Use it when the "
+    "user asks for the reclickup / skill version, or whether the update (Update-ReClickup.bat) worked.",
+    "annotations": {"readOnlyHint": True},
+    "inputSchema": {"type": "object", "properties": {}}}
+WEB_TOOLS = webtools.TOOLS + [OPEN_TOOL, VERSION_TOOL]
 WEB_NAMES = {t["name"] for t in WEB_TOOLS}
 
 
@@ -344,7 +351,45 @@ def web_open(a, deadline):
             except Exception: pass
 
 
+def updater_state_dir():
+    if sys.platform == "win32":
+        return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~\\AppData\\Local")), "reclickup")
+    return os.path.join(os.path.expanduser("~"), ".reclickup", "pkg")
+
+
+def version_info():
+    """What runs now + which skill copies are on disk + the BA updater's last result (status.json)."""
+    import glob
+    home = os.path.expanduser("~")
+    if sys.platform == "win32":
+        bases = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Claude-3p")]
+    else:
+        bases = [os.path.join(home, "Library", "Application Support", "Claude-3p")]
+    skill_dirs = [os.path.join(home, ".claude", "skills", "clickup-user-story")]
+    for b in bases:
+        skill_dirs += glob.glob(os.path.join(b, "local-agent-mode-sessions", "*", "*", "cowork_plugins", "marketplaces", "*",
+                                             "*", "skills", "clickup-user-story"))
+    skills = []
+    for d in skill_dirs:
+        if not os.path.isfile(os.path.join(d, "SKILL.md")): continue
+        try: v = open(os.path.join(d, "VERSION"), encoding="utf-8").read().strip()
+        except OSError: v = "unknown (installed before versions were stamped)"
+        skills.append({"path": d, "version": v})
+    status = None
+    try: status = json.load(open(os.path.join(updater_state_dir(), "status.json"), encoding="utf-8"))
+    except Exception: pass
+    out = {"reclickup_mcp": {"version": VERSION, "path": os.path.dirname(os.path.abspath(__file__)),
+                             "python": sys.version.split()[0]},
+           "skill_local_copies": skills,
+           "last_update": status or "the BA updater (Update-ReClickup.bat) has not run on this computer"}
+    out["note"] = ("The official Desktop's skill lives in the claude.ai account, not on disk: last_update.desktops[kind=official] tells "
+                   "which version the updater uploaded. If last_update.mcp_version differs from reclickup_mcp.version, Claude "
+                   "Desktop was not restarted after the update.")
+    return out
+
+
 def web_call(name, a, deadline):
+    if name == "reclickup_version": return version_info()
     if name == "clickup_web_open": return web_open(a, deadline)
     return webtools.dispatch(name, a, deadline)
 
